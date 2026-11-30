@@ -26,6 +26,7 @@ import PROXY_PROCESSORS, {
 import PROXY_PREPROCESSORS from './preprocessors';
 import PROXY_PRODUCERS from './producers';
 import PROXY_PARSERS from './parsers';
+import { LOON_TROJAN_GRPC_H2C } from './loon-grpc';
 import $ from '@/core/app';
 import { FILES_KEY, MODULES_KEY } from '@/constants';
 import { findByName } from '@/utils/database';
@@ -52,9 +53,10 @@ const ageUtils = {
 function preprocess(raw) {
     for (const processor of PROXY_PREPROCESSORS) {
         try {
-            if (processor.test(raw)) {
+            const match = processor.test(raw);
+            if (match) {
                 $.info(`Pre-processor [${processor.name}] activated`);
-                return processor.parse(raw);
+                return processor.parse(raw, false, match);
             }
         } catch (e) {
             $.error(`Parser [${processor.name}] failed\n Reason: ${e}`);
@@ -68,6 +70,11 @@ function parse(raw) {
     // parse
     const lines = raw.split('\n');
     const proxies = [];
+    const appendParsed = (parsed) => {
+        for (const proxy of Array.isArray(parsed) ? parsed : [parsed]) {
+            proxies.push(lastParse(proxy));
+        }
+    };
     let lastParser;
 
     for (let line of lines) {
@@ -79,7 +86,7 @@ function parse(raw) {
         if (lastParser) {
             const [proxy, error] = tryParse(lastParser, line);
             if (!error) {
-                proxies.push(lastParse(proxy));
+                appendParsed(proxy);
                 success = true;
             }
         }
@@ -89,7 +96,7 @@ function parse(raw) {
             for (const parser of PROXY_PARSERS) {
                 const [proxy, error] = tryParse(parser, line);
                 if (!error) {
-                    proxies.push(lastParse(proxy));
+                    appendParsed(proxy);
                     lastParser = parser;
                     success = true;
                     $.info(`${parser.name} is activated`);
@@ -560,7 +567,11 @@ function produce(proxies, targetPlatform, type, opts = {}) {
         }
         if (proxy['disable-sni']) {
             if (
-                ['surge', 'surgemac', 'shadowrocket'].includes(normalizedTarget)
+                ['surge', 'surgemac', 'shadowrocket'].includes(
+                    normalizedTarget,
+                ) ||
+                (normalizedTarget === 'surfboard' &&
+                    ['h2-connect', 'vless'].includes(proxy.type))
             ) {
                 proxy.sni = 'off';
             } else if (
@@ -676,6 +687,10 @@ function supportsRootProxyHeaders(proxy, targetPlatform) {
 
     if (normalizedTarget.startsWith('surge')) {
         return ['http', 'h2-connect', 'trusttunnel'].includes(proxy.type);
+    }
+
+    if (normalizedTarget === 'surfboard') {
+        return proxy.type === 'h2-connect';
     }
 
     if (normalizedTarget === 'egern') {
@@ -801,18 +816,28 @@ function lastParse(proxy) {
         }
         normalizeOpts(proxy[normalizedKey]);
     }
-    if (
-        proxy['reality-opts']?.['public-key'] &&
-        !hasOwn(proxy['reality-opts'], 'support-x25519mlkem768') &&
-        ['safari-ios-26', 'chrome147'].includes(
-            `${proxy._loon_tls_profile || ''}`.trim(),
-        )
-    ) {
-        proxy['reality-opts']['support-x25519mlkem768'] = true;
+    const inferLoonRealityMlkem = (endpoint) => {
+        const realityOpts = endpoint?.['reality-opts'];
+        if (
+            isNotBlank(realityOpts?.['public-key']) &&
+            !hasOwn(realityOpts, 'support-x25519mlkem768') &&
+            ['safari-ios-26', 'chrome147'].includes(
+                `${endpoint._loon_tls_profile || ''}`.trim(),
+            )
+        ) {
+            realityOpts['support-x25519mlkem768'] = true;
+        }
+    };
+    inferLoonRealityMlkem(proxy);
+    if (proxy.network === 'xhttp') {
+        inferLoonRealityMlkem(proxy['xhttp-opts']?.['download-settings']);
     }
-    proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
-        typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,
-    );
+    // CONNECT-UDP is opt-in for HTTP/2 CONNECT.
+    if (proxy.type !== 'h2-connect' || proxy.udp != null) {
+        proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
+            typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,
+        );
+    }
     if (typeof proxy.cipher === 'string') {
         proxy.cipher = proxy.cipher.toLowerCase();
     }
@@ -996,7 +1021,8 @@ function lastParse(proxy) {
             'shadowquic',
         ].includes(proxy.type)
     ) {
-        proxy.tls = true;
+        proxy.tls = !proxy[LOON_TROJAN_GRPC_H2C];
+        delete proxy[LOON_TROJAN_GRPC_H2C];
     }
     if (proxy.network) {
         let transportHost = proxy[`${proxy.network}-opts`]?.headers?.Host;
@@ -1084,7 +1110,7 @@ function lastParse(proxy) {
     if (
         ['hysteria2'].includes(proxy.type) &&
         proxy.obfs &&
-        !['salamander'].includes(proxy.obfs) &&
+        !['salamander', 'gecko'].includes(proxy.obfs) &&
         !proxy['obfs-password']
     ) {
         proxy['obfs-password'] = proxy.obfs;
