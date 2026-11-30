@@ -4,6 +4,7 @@ import { describe, it } from 'mocha';
 import {
     getCorsHeaders,
     isOriginAllowed,
+    isSameOrigin,
     NON_NODE_CORS_DEFAULT,
     NODE_CORS_ALLOWED_ORIGINS_ENV,
     resolveCorsPolicy,
@@ -191,5 +192,107 @@ describe('CORS allowlist policy', function () {
         expect(getCorsHeaders(policy, 'https://evil.example')).to.deep.equal(
             {},
         );
+    });
+});
+
+describe('same-origin detection', function () {
+    it('matches Origin against Host for literal hosts', function () {
+        expect(
+            isSameOrigin(
+                'http://192.168.31.201:3001',
+                '192.168.31.201:3001',
+                'http',
+            ),
+        ).to.equal(true);
+        expect(
+            isSameOrigin('http://192.168.31.201', '192.168.31.201:80', 'http'),
+        ).to.equal(false);
+        expect(
+            isSameOrigin('http://localhost:5173', 'localhost:5173', 'http'),
+        ).to.equal(true);
+        expect(
+            isSameOrigin('http://127.0.0.1:8888', '127.0.0.1:8888', 'http'),
+        ).to.equal(true);
+        expect(
+            isSameOrigin('http://[::1]:8888', '[::1]:8888', 'http'),
+        ).to.equal(true);
+    });
+
+    it('ignores host casing', function () {
+        expect(
+            isSameOrigin('http://LOCALHOST:5173', 'localhost:5173', 'http'),
+        ).to.equal(true);
+    });
+
+    it('rejects a mismatched host', function () {
+        expect(
+            isSameOrigin(
+                'http://192.168.31.201:3001',
+                '192.168.31.202:3001',
+                'http',
+            ),
+        ).to.equal(false);
+        expect(
+            isSameOrigin('http://evil.example', '192.168.31.201:3001', 'http'),
+        ).to.equal(false);
+    });
+
+    it('rejects a mismatched port', function () {
+        expect(
+            isSameOrigin(
+                'http://192.168.31.201:3001',
+                '192.168.31.201:3002',
+                'http',
+            ),
+        ).to.equal(false);
+    });
+
+    it('rejects a mismatched scheme', function () {
+        expect(
+            isSameOrigin(
+                'https://192.168.31.201:3001',
+                '192.168.31.201:3001',
+                'http',
+            ),
+        ).to.equal(false);
+        expect(
+            isSameOrigin(
+                'http://192.168.31.201:3001',
+                '192.168.31.201:3001',
+                'https',
+            ),
+        ).to.equal(false);
+        expect(
+            isSameOrigin(
+                'https://192.168.31.201:3001',
+                '192.168.31.201:3001',
+                'https',
+            ),
+        ).to.equal(true);
+    });
+
+    it('keeps DNS rebinding defence by rejecting domain Host headers', function () {
+        // A rebinding attack sends its own domain in Host while resolving to a
+        // private address, so a matching domain Origin must not be trusted.
+        expect(
+            isSameOrigin('http://evil.example:3001', 'evil.example:3001', 'http'),
+        ).to.equal(false);
+    });
+
+    it('rejects missing, opaque, and malformed origins', function () {
+        expect(
+            isSameOrigin(undefined, '192.168.31.201:3001', 'http'),
+        ).to.equal(false);
+        expect(isSameOrigin('', '192.168.31.201:3001', 'http')).to.equal(false);
+        expect(isSameOrigin('null', '192.168.31.201:3001', 'http')).to.equal(
+            false,
+        );
+        expect(isSameOrigin('not-a-url', 'not-a-url', 'http')).to.equal(false);
+    });
+
+    it('rejects a missing host header', function () {
+        expect(
+            isSameOrigin('http://192.168.31.201:3001', undefined, 'http'),
+        ).to.equal(false);
     });
 });

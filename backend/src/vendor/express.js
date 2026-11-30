@@ -4,6 +4,7 @@ import {
     describeCorsPolicy,
     getCorsHeaders,
     isOriginAllowed,
+    isSameOrigin,
     NODE_CORS_ALLOWED_ORIGINS_ENV,
     resolveRuntimeCorsPolicy,
 } from '@/utils/cors';
@@ -74,7 +75,12 @@ export default function express({ substore: $, port, host }) {
             next();
         });
         app.use((req, res, next) => {
-            const result = applyCors(req.headers?.origin, req.method);
+            const result = applyCors(
+                req.headers?.origin,
+                req.method,
+                req.headers?.host,
+                req.protocol,
+            );
             res.set({
                 ...DEFAULT_HEADERS,
                 ...result.headers,
@@ -138,7 +144,7 @@ export default function express({ substore: $, port, host }) {
 
         method = method.toUpperCase();
         const { path, query } = extractURL(url);
-        const cors = applyCors(headers.origin, method);
+        const cors = applyCors(headers.origin, method, headers.host);
         if (!cors.allowed) {
             const res = Response();
             res.status(403).send('CORS origin not allowed');
@@ -311,15 +317,22 @@ export default function express({ substore: $, port, host }) {
         })();
     }
 
-    function applyCors(origin, method) {
-        const allowed = isOriginAllowed(corsPolicy, origin);
+    function applyCors(origin, method, host, protocol) {
+        // Same-origin requests need no CORS authorization; letting the
+        // allowlist reject them breaks merged frontend+backend deployments.
+        const sameOrigin = isSameOrigin(origin, host, protocol);
+        const allowed = sameOrigin || isOriginAllowed(corsPolicy, origin);
         return {
             allowed,
             preflight:
                 Boolean(origin) &&
                 allowed &&
                 method?.toUpperCase() === 'OPTIONS',
-            headers: allowed ? getCorsHeaders(corsPolicy, origin) : {},
+            headers: sameOrigin
+                ? {}
+                : allowed
+                ? getCorsHeaders(corsPolicy, origin)
+                : {},
         };
     }
 }

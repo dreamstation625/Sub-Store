@@ -185,6 +185,69 @@ describe('express CORS allowlist adapter', function () {
         );
     });
 
+    it('allows same-origin requests even when the allowlist excludes them', async function () {
+        await withServer(
+            'https://sub-store.vercel.app',
+            async ({ baseUrl, getRouteCalls }) => {
+                const serverHost = baseUrl.replace(/^http:\/\//, '');
+
+                const res = await fetch(`${baseUrl}/probe`, {
+                    headers: {
+                        Origin: `http://${serverHost}`,
+                    },
+                });
+
+                expect(res.status).to.equal(200);
+                expect(getRouteCalls()).to.equal(1);
+                // Same-origin needs no CORS grant, so no ACAO is emitted.
+                expect(res.headers.get('access-control-allow-origin')).to.equal(
+                    null,
+                );
+            },
+        );
+    });
+
+    it('allows same-origin requests to the bundled frontend entry script', async function () {
+        await withServer(
+            'https://sub-store.vercel.app',
+            async ({ baseUrl }) => {
+                const serverHost = baseUrl.replace(/^http:\/\//, '');
+
+                // Mirrors the real failure: the Vite entry is emitted as
+                // <script type="module" crossorigin>, so the browser attaches
+                // an Origin header even though the request is same-origin.
+                const res = await fetch(`${baseUrl}/probe`, {
+                    method: 'POST',
+                    headers: {
+                        Origin: `http://${serverHost}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: '{}',
+                });
+
+                expect(res.status).to.not.equal(403);
+            },
+        );
+    });
+
+    it('still rejects a cross-origin request that spoofs the Host header', async function () {
+        await withServer(
+            'https://sub-store.vercel.app',
+            async ({ baseUrl, getRouteCalls }) => {
+                // A DNS rebinding request carries the attacker domain in Host.
+                const res = await fetch(`${baseUrl}/probe`, {
+                    headers: {
+                        Origin: 'http://evil.example:3001',
+                        Host: 'evil.example:3001',
+                    },
+                });
+
+                expect(res.status).to.equal(403);
+                expect(getRouteCalls()).to.equal(0);
+            },
+        );
+    });
+
     async function withServer(corsEnv, run, customName) {
         originalCorsEnv = process.env[ENV_KEY];
         originalCustomName = process.env[CUSTOM_NAME_ENV_KEY];

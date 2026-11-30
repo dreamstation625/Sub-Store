@@ -87,6 +87,64 @@ export function isOriginAllowed(policy, origin) {
     return policy?.origins?.includes(normalizedOrigin);
 }
 
+// Same-origin requests are never cross-origin, so the allowlist must not apply.
+// Browsers attach an Origin header to same-origin requests too (module scripts
+// loaded with `crossorigin`, and every non-GET method), and a merged
+// frontend+backend deployment serves both from one host:port. Rejecting those
+// requests breaks the page even though no CORS check is required.
+//
+// To keep the DNS-rebinding defence of the allowlist intact, only treat the
+// request as same-origin when the Host header is a literal IP address or a
+// loopback name. A rebinding attack relies on a *domain* that resolves to a
+// private address, and such a request would carry that domain in Host.
+//
+// `protocol` is the scheme the request actually arrived on. Pass it when known
+// so that a cross-scheme origin is not mistaken for same-origin; omit it when
+// the runtime has no notion of a transport scheme.
+export function isSameOrigin(origin, host, protocol) {
+    if (!origin || !host) return false;
+    // "null" comes from sandboxed iframes and file://; never same-origin.
+    if (`${origin}`.trim() === 'null') return false;
+
+    const hostValue = `${host}`.trim().toLowerCase();
+    if (!hostValue) return false;
+
+    const hostname = stripPort(hostValue);
+    if (!isLiteralHost(hostname)) return false;
+
+    try {
+        const originUrl = new URL(stripWrappingQuotes(`${origin}`.trim()));
+        if (originUrl.host.toLowerCase() !== hostValue) return false;
+
+        if (protocol) {
+            const expected = `${protocol}`.trim().toLowerCase();
+            // URL.protocol carries a trailing colon, e.g. "https:".
+            if (originUrl.protocol.replace(/:$/, '') !== expected) return false;
+        }
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function stripPort(host) {
+    if (host.startsWith('[')) {
+        const end = host.indexOf(']');
+        return end === -1 ? host : host.slice(0, end + 1);
+    }
+    const colon = host.indexOf(':');
+    return colon === -1 ? host : host.slice(0, colon);
+}
+
+function isLiteralHost(hostname) {
+    if (LOCAL_HTTP_HOSTS.includes(hostname)) return true;
+    // Bracketed IPv6 literal, e.g. [::1]
+    if (hostname.startsWith('[') && hostname.endsWith(']')) return true;
+    // Dotted-quad IPv4 literal
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
+}
+
 export function getCorsHeaders(policy, origin) {
     if (policy?.wildcard) {
         return {
